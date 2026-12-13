@@ -47,12 +47,33 @@ class MSEPolicy(BasePolicy):
     ) -> None:
         super().__init__(state_dim, action_dim, chunk_size)
 
+        layers = []
+        input_dim = self.state_dim
+        for hidden_dim in hidden_dims:
+            layers.append(nn.Linear(input_dim, hidden_dim))
+            layers.append(nn.ReLU())
+            input_dim = hidden_dim
+
+        output_dim = self.chunk_size * self.action_dim
+        layers.append(nn.Linear(input_dim, output_dim))
+
+        self.network = nn.Sequential(*layers)
+
+
     def compute_loss(
         self,
         state: torch.Tensor,
         action_chunk: torch.Tensor,
     ) -> torch.Tensor:
-        raise NotImplementedError
+        action_chunk_pred = self.sample_actions(state)
+
+        loss = nn.MSELoss(reduction='none')(
+            action_chunk_pred,
+            action_chunk,
+        )
+
+        return loss.sum(dim=(1, 2)).mean()
+
 
     def sample_actions(
         self,
@@ -60,7 +81,15 @@ class MSEPolicy(BasePolicy):
         *,
         num_steps: int = 10,
     ) -> torch.Tensor:
-        raise NotImplementedError
+        batch_size = state.shape[0]
+
+        pred_actions = self.network(state)
+
+        return pred_actions.reshape(
+            batch_size,
+            self.chunk_size,
+            self.action_dim
+        )
 
 
 class FlowMatchingPolicy(BasePolicy):
