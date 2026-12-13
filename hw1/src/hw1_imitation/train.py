@@ -20,7 +20,7 @@ from hw1_imitation.data import (
     load_pusht_zarr,
 )
 from hw1_imitation.model import build_policy, PolicyType
-from hw1_imitation.evaluation import Logger
+from hw1_imitation.evaluation import Logger, evaluate_policy
 
 LOGDIR_PREFIX = "exp"
 
@@ -128,6 +128,82 @@ def run_training(config: TrainConfig) -> None:
     logger = Logger(log_dir)
 
     ### TODO: PUT YOUR MAIN TRAINING LOOP HERE ###
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=config.lr,
+        weight_decay=config.weight_decay
+    )
+
+    global_step = 0
+    num_batch = 0
+    loss_sum = 0.0
+
+    for epoch in range(config.num_epochs):
+
+        for state, action_chunk in loader:
+            state = state.to(device)
+            action_chunk = action_chunk.to(device)
+
+            mse_loss = model.compute_loss(state, action_chunk)
+
+            optimizer.zero_grad()
+            mse_loss.backward()
+            optimizer.step()
+
+            global_step += 1
+
+            loss_sum += mse_loss.item()
+            num_batch += 1
+
+            if global_step % config.log_interval == 0:
+                log_data = {
+                    "train/avg_loss": float(loss_sum / num_batch)
+                }
+
+                logger.log(
+                    log_data,
+                    global_step
+                )
+
+                num_batch = 0
+                loss_sum = 0.0
+
+            if global_step % config.eval_interval == 0:
+                evaluate_policy(
+                    model,
+                    normalizer,
+                    device,
+                    config.chunk_size,
+                    config.video_size,
+                    config.num_video_episodes,
+                    config.flow_num_steps,
+                    global_step,
+                    logger,
+                )
+                model.train()
+
+    if global_step % config.log_interval != 0:
+        log_data = {
+            "train/avg_loss": float(loss_sum / num_batch)
+        }
+
+        logger.log(
+            log_data,
+            global_step
+        )
+
+    if global_step % config.eval_interval != 0:
+        evaluate_policy(
+            model,
+            normalizer,
+            device,
+            config.chunk_size,
+            config.video_size,
+            config.num_video_episodes,
+            config.flow_num_steps,
+            global_step,
+            logger,
+        )
 
     logger.dump_for_grading()
 
