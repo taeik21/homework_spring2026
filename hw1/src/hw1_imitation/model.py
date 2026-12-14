@@ -6,6 +6,7 @@ import abc
 from typing import Literal, TypeAlias
 
 import torch
+from sympy.physics.units import velocity
 from torch import nn
 
 
@@ -105,12 +106,73 @@ class FlowMatchingPolicy(BasePolicy):
     ) -> None:
         super().__init__(state_dim, action_dim, chunk_size)
 
+        layers = []
+        input_dim = self.state_dim + self.chunk_size * self.action_dim + 1
+
+        for hidden_dim in hidden_dims:
+            layers.append(nn.Linear(input_dim, hidden_dim))
+            layers.append(nn.ReLU())
+            input_dim = hidden_dim
+
+        output_dim = self.chunk_size * self.action_dim
+        layers.append(nn.Linear(input_dim, output_dim))
+
+        self.network = nn.Sequential(*layers)
+
+    def predict_velocity(
+            self,
+            state: torch.Tensor,
+            action_chunk: torch.Tensor,
+            tau: torch.Tensor,
+    ) -> torch.Tensor:
+        batch_size = state.shape[0]
+        action_chunk = action_chunk.reshape(
+            batch_size,
+            -1,
+        )
+
+        network_input = torch.cat((state, action_chunk, tau), dim=-1)
+
+        vector = self.network(network_input)
+
+        return vector.reshape(
+            batch_size,
+            self.chunk_size,
+            self.action_dim,
+        )
+
     def compute_loss(
         self,
         state: torch.Tensor,
         action_chunk: torch.Tensor,
     ) -> torch.Tensor:
-        raise NotImplementedError
+        batch_size = state.shape[0]
+
+        noise = torch.randn_like(action_chunk)
+
+        tau = torch.rand(
+            batch_size,
+            1,
+            1,
+            device=action_chunk.device,
+            dtype=action_chunk.dtype,
+        )
+
+        interpolated_action_chunk = tau * action_chunk + (1 - tau) * noise
+
+        target_velocity = action_chunk - noise
+
+        loss = nn.MSELoss(reduction='none')(
+            self.predict_velocity(
+                state,
+                interpolated_action_chunk,
+                tau.reshape(batch_size, -1)
+            ),
+            target_velocity
+        )
+
+        return loss.sum(dim=(1, 2)).mean()
+
 
     def sample_actions(
         self,
@@ -118,7 +180,39 @@ class FlowMatchingPolicy(BasePolicy):
         *,
         num_steps: int = 10,
     ) -> torch.Tensor:
-        raise NotImplementedError
+        if num_steps <= 0:
+            raise ValueError("num_steps must be positive")
+
+        batch_size = state.shape[0]
+
+        action_chunk = torch.randn(
+            batch_size,
+            self.chunk_size,
+            self.action_dim,
+            device=state.device,
+            dtype=torch.float32,
+        )
+
+        dt = 1.0 / num_steps
+
+        for step in range(num_steps):
+            tau = torch.full(
+                (batch_size, 1),
+                step / num_steps,
+                device=state.device,
+                dtype=torch.float32,
+            )
+
+            velocity = self.predict_velocity(
+                state,
+                action_chunk,
+                tau
+            )
+
+            action_chunk = action_chunk + dt * velocity
+
+
+        return action_chunk
 
 
 PolicyType: TypeAlias = Literal["mse", "flow"]
